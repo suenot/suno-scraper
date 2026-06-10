@@ -223,7 +223,7 @@ def fetch_liked_via_api(page, catcher: TokenCatcher, liked_only: bool = True):
 
 
 def _paginate(page, catcher: TokenCatcher, base: str, liked_only: bool):
-    all_clips, n = [], 0
+    all_clips, n, retries = [], 0, 0
     while n < MAX_PAGES:
         token = catcher.fresh()
         if not token:
@@ -232,8 +232,17 @@ def _paginate(page, catcher: TokenCatcher, base: str, liked_only: bool):
         liked = "is_liked=true&" if liked_only else ""
         url = f"{base}{sep}{liked}page={n}"
         res = page.evaluate(FETCH_JS, {"url": url, "token": token})
+        if res["status"] == 429:  # rate limited — back off and retry the same page
+            retries += 1
+            if retries > 5:
+                return all_clips or None
+            wait = 5 * retries
+            log(f"  429 rate limit, waiting {wait}s...")
+            page.wait_for_timeout(wait * 1000)
+            continue
         if res["status"] != 200:
             return None if n == 0 else all_clips
+        retries = 0
         try:
             data = json.loads(res["body"])
         except json.JSONDecodeError:
@@ -243,11 +252,12 @@ def _paginate(page, catcher: TokenCatcher, base: str, liked_only: bool):
             break
         all_clips.extend(clips)
         log(f"  API {base.split('/api/')[1]} page {n}: +{len(clips)} (total {len(all_clips)})")
-        if isinstance(data, dict):
-            total = data.get("num_total_results")
-            if isinstance(total, int) and len(all_clips) >= total:
-                break
+        # NB: num_total_results is NOT the clip count (it undercounts);
+        # has_more is the reliable pagination signal
+        if isinstance(data, dict) and data.get("has_more") is False:
+            break
         n += 1
+        page.wait_for_timeout(1000)  # be gentle with the API
     return all_clips
 
 
