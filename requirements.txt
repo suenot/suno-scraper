@@ -1,0 +1,4 @@
+# Playwright >= 1.50 is incompatible with Camoufox's Firefox build
+# (https://github.com/daijro/camoufox/discussions/230)
+camoufox[geoip]>=0.4.11
+playwright<1.50

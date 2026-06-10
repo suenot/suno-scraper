@@ -1,0 +1,6 @@
+.venv/
+.profile/
+__pycache__/
+*.part
+library/
+.DS_Store
