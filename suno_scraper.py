@@ -388,7 +388,13 @@ def main() -> None:
     ap.add_argument("--library", default=str(DEFAULT_LIBRARY), help="output directory (default: ./library)")
     ap.add_argument("--profile", default=str(DEFAULT_PROFILE), help="browser profile dir (keeps the session)")
     ap.add_argument("--max", type=int, default=0, help="limit number of clips (0 = all)")
+    ap.add_argument("--window", default="1440x900", help="browser window size, WxH (default 1440x900)")
     args = ap.parse_args()
+
+    try:
+        win_w, win_h = (int(v) for v in args.window.lower().split("x"))
+    except ValueError:
+        sys.exit(f"Bad --window value {args.window!r}, expected WxH like 1440x900")
 
     library = Path(args.library)
     library.mkdir(parents=True, exist_ok=True)
@@ -400,6 +406,7 @@ def main() -> None:
         persistent_context=True,
         user_data_dir=str(profile),
         humanize=True,
+        window=(win_w, win_h),
     ) as ctx:
         page = ctx.new_page()
         catcher = TokenCatcher(page)

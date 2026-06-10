@@ -1,4 +1,4 @@
-# suno-likes-scraper
+# suno-scraper
 
 Download your **liked** songs from [Suno](https://suno.com) — both audio and
 lyrics — organized one folder per song, with versioned files.
@@ -63,6 +63,7 @@ whenever you like new songs.
 | `--library DIR` | output directory (default `./library`) |
 | `--profile DIR` | browser profile dir (default `.profile/` next to the script) |
 | `--max N` | process only N clips (useful for a test run) |
+| `--window WxH` | browser window size (default `1440x900`) |
 
 ## How it works
 
