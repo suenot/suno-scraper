@@ -64,6 +64,7 @@ whenever you like new songs.
 | `--profile DIR` | browser profile dir (default `.profile/` next to the script) |
 | `--max N` | process only N clips (useful for a test run) |
 | `--window WxH` | browser window size (default `1440x900`) |
+| `--all` | download all songs from the account, not only liked |
 
 ## How it works
 
@@ -77,6 +78,9 @@ whenever you like new songs.
    intercept feed responses.
 5. Audio is downloaded from the CDN; lyrics are saved as markdown with
    title, style and a link back to the Suno clip.
+6. The generated cover art, title and artist are embedded into the mp3 as
+   ID3 tags (the CDN serves bare files). Re-running backfills tags into
+   previously downloaded files too.
 
 Song folders are matched by a slug of the title (unicode-aware, accents
 stripped), so "MY SONG!" and "My Song" end up in the same folder.

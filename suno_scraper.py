@@ -30,9 +30,11 @@ from pathlib import Path
 
 try:
     from camoufox.sync_api import Camoufox
+    from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1
+    from mutagen.mp3 import MP3
 except ImportError:
     sys.exit(
-        "camoufox is not installed. Run:\n"
+        "Dependencies are not installed. Run:\n"
         "  pip install -r requirements.txt\n"
         "  python -m camoufox fetch"
     )
@@ -206,13 +208,13 @@ def ensure_logged_in(page, catcher: TokenCatcher, headless: bool, login_timeout_
     return False
 
 
-def fetch_liked_via_api(page, catcher: TokenCatcher):
+def fetch_liked_via_api(page, catcher: TokenCatcher, liked_only: bool = True):
     """Primary path: call Suno's API from the page context with a Clerk JWT."""
     try:
         if not catcher.fresh():
             return None
         for base in API_BASES:
-            clips = _paginate(page, catcher, base)
+            clips = _paginate(page, catcher, base, liked_only)
             if clips is not None:
                 return clips
     except Exception as e:
@@ -220,14 +222,15 @@ def fetch_liked_via_api(page, catcher: TokenCatcher):
     return None
 
 
-def _paginate(page, catcher: TokenCatcher, base: str):
+def _paginate(page, catcher: TokenCatcher, base: str, liked_only: bool):
     all_clips, n = [], 0
     while n < MAX_PAGES:
         token = catcher.fresh()
         if not token:
             return None
         sep = "&" if "?" in base else "?"
-        url = f"{base}{sep}is_liked=true&page={n}"
+        liked = "is_liked=true&" if liked_only else ""
+        url = f"{base}{sep}{liked}page={n}"
         res = page.evaluate(FETCH_JS, {"url": url, "token": token})
         if res["status"] != 200:
             return None if n == 0 else all_clips
@@ -248,7 +251,7 @@ def _paginate(page, catcher: TokenCatcher, base: str):
     return all_clips
 
 
-def fetch_liked_via_scroll(page, max_idle: int = 6):
+def fetch_liked_via_scroll(page, liked_only: bool = True, max_idle: int = 6):
     """Fallback: scroll the likes page and intercept feed responses."""
     clips = {}
 
@@ -281,7 +284,9 @@ def fetch_liked_via_scroll(page, max_idle: int = 6):
                 break
     finally:
         page.remove_listener("response", on_response)
-    return [c for c in clips.values() if c.get("is_liked")]
+    if liked_only:
+        return [c for c in clips.values() if c.get("is_liked")]
+    return list(clips.values())
 
 
 def build_lyrics_md(title: str, style: str, clip: dict, lyrics_text: str) -> str:
@@ -293,6 +298,47 @@ def build_lyrics_md(title: str, style: str, clip: dict, lyrics_text: str) -> str
     lines.append(f"## Suno: https://suno.com/song/{clip['id']}{suffix}")
     lines += ["", lyrics_text, ""]
     return "\n".join(lines)
+
+
+def cover_url(clip: dict) -> str:
+    return (
+        clip.get("image_large_url")
+        or clip.get("image_url")
+        or f"https://cdn2.suno.ai/image_large_{clip['id']}.jpeg"
+    )
+
+
+def ensure_id3(ctx, clip: dict, mp3_path: Path) -> bool:
+    """Embed title/artist and the Suno cover art into the mp3. Idempotent:
+    returns True only if tags were actually added."""
+    if mp3_path.suffix != ".mp3" or not mp3_path.exists():
+        return False
+    try:
+        audio = MP3(mp3_path, ID3=ID3)
+    except Exception:
+        return False
+    if audio.tags and audio.tags.getall("APIC"):
+        return False
+    if audio.tags is None:
+        audio.add_tags()
+    title = (clip.get("title") or "").strip()
+    if title:
+        audio.tags.setall("TIT2", [TIT2(encoding=3, text=title)])
+    artist = (clip.get("display_name") or "").strip()
+    if artist:
+        audio.tags.setall("TPE1", [TPE1(encoding=3, text=artist)])
+    audio.tags.setall("TALB", [TALB(encoding=3, text="Suno")])
+    try:
+        resp = ctx.request.get(cover_url(clip), timeout=60_000)
+        if resp.status == 200:
+            audio.tags.setall(
+                "APIC",
+                [APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=resp.body())],
+            )
+    except Exception:
+        pass
+    audio.save()
+    return True
 
 
 def download(ctx, url: str, dest: Path, attempts: int = 3) -> bool:
@@ -332,6 +378,9 @@ def save_clip(ctx, clip: dict, library: Path) -> str:
     have_lyrics = entry.get("lyrics") and (folder / entry["lyrics"]).exists()
     have_audio = entry.get("audio") and (folder / entry["audio"]).exists()
     if have_lyrics and have_audio:
+        # backfill ID3 tags/cover for files downloaded by older versions
+        if ensure_id3(ctx, clip, folder / entry["audio"]):
+            return "tagged"
         return "skip"
 
     md = clip.get("metadata") or {}
@@ -362,6 +411,7 @@ def save_clip(ctx, clip: dict, library: Path) -> str:
         fname = f"v{version:02d}--{short}{ext}"
         if download(ctx, audio_url, audio_dir / fname):
             audio_rel = f"audio/{fname}"
+            ensure_id3(ctx, clip, audio_dir / fname)
         else:
             status = "audio_failed"
 
@@ -374,6 +424,7 @@ def save_clip(ctx, clip: dict, library: Path) -> str:
         "duration": md.get("duration"),
         "audio": audio_rel,
         "lyrics": lyrics_rel,
+        "image_url": cover_url(clip),
         "url": f"https://suno.com/song/{clip_id}",
     }
     meta_path.write_text(
@@ -389,6 +440,8 @@ def main() -> None:
     ap.add_argument("--profile", default=str(DEFAULT_PROFILE), help="browser profile dir (keeps the session)")
     ap.add_argument("--max", type=int, default=0, help="limit number of clips (0 = all)")
     ap.add_argument("--window", default="1440x900", help="browser window size, WxH (default 1440x900)")
+    ap.add_argument("--all", dest="all_songs", action="store_true",
+                    help="download all songs from the account, not only liked")
     args = ap.parse_args()
 
     try:
@@ -413,19 +466,20 @@ def main() -> None:
         if not ensure_logged_in(page, catcher, args.headless):
             sys.exit(1)
 
-        log("Fetching liked songs via API...")
-        clips = fetch_liked_via_api(page, catcher)
+        liked_only = not args.all_songs
+        log("Fetching liked songs via API..." if liked_only else "Fetching all songs via API...")
+        clips = fetch_liked_via_api(page, catcher, liked_only)
         if clips is None:
             log("API unavailable, falling back to page scroll with response interception...")
-            clips = fetch_liked_via_scroll(page)
+            clips = fetch_liked_via_scroll(page, liked_only)
 
         unique = {c["id"]: c for c in clips}
         clips = sorted(unique.values(), key=lambda c: c.get("created_at") or "")
         if args.max:
             clips = clips[: args.max]
-        log(f"Liked clips found: {len(clips)}")
+        log(f"Clips found: {len(clips)}")
 
-        ok = skipped = failed = 0
+        ok = skipped = failed = tagged = 0
         for i, clip in enumerate(clips, 1):
             title = clip.get("title") or clip["id"]
             prefix = f"[{i}/{len(clips)}] {title}"
@@ -437,6 +491,9 @@ def main() -> None:
             if result == "skip":
                 skipped += 1
                 log(f"{prefix}: already downloaded")
+            elif result == "tagged":
+                tagged += 1
+                log(f"{prefix}: cover/tags embedded")
             elif result == "ok":
                 ok += 1
                 log(f"{prefix}: ✓")
@@ -444,7 +501,7 @@ def main() -> None:
                 failed += 1
                 log(f"{prefix}: ⚠ audio download failed (lyrics saved)")
 
-        log(f"\nDone: {ok} new, {skipped} skipped, {failed} failed")
+        log(f"\nDone: {ok} new, {tagged} tagged, {skipped} skipped, {failed} failed")
         log(f"Library: {library}")
 
 
